@@ -9,7 +9,7 @@ class Settings:
     """Valores de configuração da aplicação (somente leitura)."""
 
     app_name: str = "Capri"
-    app_version: str = "0.3.0"
+    app_version: str = "0.4.0"
 
     # LLM: carregamento
     llm_model_id: str = "HuggingFaceTB/SmolLM3-3B"
@@ -21,6 +21,9 @@ class Settings:
     llm_top_p: float = 0.95
     llm_max_new_tokens: int = 1024
     llm_max_new_tokens_thinking: int = 2048
+
+    # LLM: contexto total (prompt + resposta). 4096 tokens ≈ 288 MiB de cache na GPU.
+    llm_max_context_tokens: int = 4096
 
 
 settings: Final[Settings] = Settings()

@@ -1,4 +1,4 @@
-"""Gerenciamento da LLM: carrega o modelo uma única vez, gera respostas e informa seu estado."""
+"""Gerenciamento da LLM: carrega o modelo, ajusta o contexto, gera respostas e informa seu estado."""
 
 import re
 import threading
@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
+    BatchEncoding,
     PreTrainedModel,
     PreTrainedTokenizerBase,
 )
@@ -26,6 +27,10 @@ _DTYPES: dict[str, torch.dtype] = {
 
 _THINK_OPEN: str = "<think>"
 _THINK_BLOCK = re.compile(r"<think>(.*?)</think>", re.DOTALL)
+
+
+class ContextOverflowError(ValueError):
+    """A mensagem atual, sozinha, não cabe no contexto configurado."""
 
 
 class LLMStatus(BaseModel):
@@ -52,6 +57,7 @@ class GenerationResult(BaseModel):
     answer: str
     reasoning: str | None
     truncated: bool
+    prompt_tokens: int
     new_tokens: int
     seconds: float
     tokens_per_second: float
@@ -134,6 +140,33 @@ class LLMEngine:
             vram_gib=vram_gib,
         )
 
+    def fit_to_context(
+        self,
+        messages: Sequence[ChatMessage],
+        system_prompt: str,
+        enable_thinking: bool,
+    ) -> list[ChatMessage]:
+        """Remove as mensagens mais antigas até o prompt caber no limite de contexto.
+
+        A última mensagem (a do usuário) nunca é removida, e o histórico
+        restante sempre começa com uma mensagem do usuário.
+        """
+        tokenizer, _ = self._require_loaded()
+        budget = self._settings.llm_max_context_tokens - self._max_new_tokens(enable_thinking)
+        kept = list(messages)
+
+        while True:
+            encoded = self._encode(tokenizer, kept, system_prompt, enable_thinking)
+            if encoded["input_ids"].shape[-1] <= budget:
+                return kept
+            if len(kept) <= 1:
+                raise ContextOverflowError(
+                    "A mensagem é longa demais para o contexto disponível."
+                )
+            kept = kept[1:]
+            while len(kept) > 1 and kept[0].role != "user":
+                kept = kept[1:]
+
     def generate(
         self,
         messages: Sequence[ChatMessage],
@@ -143,23 +176,9 @@ class LLMEngine:
         """Gera a próxima resposta da assistente para a conversa recebida."""
         tokenizer, model = self._require_loaded()
 
-        chat = [{"role": "system", "content": system_prompt}]
-        chat.extend({"role": m.role, "content": m.content} for m in messages)
-
-        inputs = tokenizer.apply_chat_template(
-            chat,
-            add_generation_prompt=True,
-            enable_thinking=enable_thinking,
-            return_tensors="pt",
-            return_dict=True,
-        ).to(model.device)
-        prompt_length = inputs["input_ids"].shape[-1]
-
-        max_new_tokens = (
-            self._settings.llm_max_new_tokens_thinking
-            if enable_thinking
-            else self._settings.llm_max_new_tokens
-        )
+        inputs = self._encode(tokenizer, messages, system_prompt, enable_thinking).to(model.device)
+        prompt_length = int(inputs["input_ids"].shape[-1])
+        max_new_tokens = self._max_new_tokens(enable_thinking)
 
         with self._generation_lock:
             start = time.perf_counter()
@@ -187,9 +206,34 @@ class LLMEngine:
             answer=answer,
             reasoning=reasoning,
             truncated=new_tokens >= max_new_tokens,
+            prompt_tokens=prompt_length,
             new_tokens=new_tokens,
             seconds=round(seconds, 2),
             tokens_per_second=round(new_tokens / seconds, 1) if seconds > 0 else 0.0,
+        )
+
+    def _max_new_tokens(self, enable_thinking: bool) -> int:
+        """Limite de tokens da resposta, maior quando o raciocínio está ligado."""
+        if enable_thinking:
+            return self._settings.llm_max_new_tokens_thinking
+        return self._settings.llm_max_new_tokens
+
+    @staticmethod
+    def _encode(
+        tokenizer: PreTrainedTokenizerBase,
+        messages: Sequence[ChatMessage],
+        system_prompt: str,
+        enable_thinking: bool,
+    ) -> BatchEncoding:
+        """Aplica o template de conversa do modelo e devolve os tokens do prompt."""
+        chat = [{"role": "system", "content": system_prompt}]
+        chat.extend({"role": m.role, "content": m.content} for m in messages)
+        return tokenizer.apply_chat_template(
+            chat,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
+            return_tensors="pt",
+            return_dict=True,
         )
 
     def _require_loaded(self) -> tuple[PreTrainedTokenizerBase, PreTrainedModel]:

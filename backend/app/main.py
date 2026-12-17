@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from app.api.chat import router as chat_router
 from app.api.health import router as health_router
 from app.config import settings
+from app.conversations.store import InMemoryConversationStore
 from app.llm.engine import LLMEngine
 
 logger = logging.getLogger("uvicorn.error")
@@ -22,6 +23,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine.load()
     logger.info("LLM pronta em %.1f s.", engine.status().load_seconds or 0.0)
     app.state.llm = engine
+    app.state.conversations = InMemoryConversationStore()
     try:
         yield
     finally:
