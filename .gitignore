@@ -1,0 +1,10 @@
+﻿.venv/
+venv/
+env/
+__pycache__/
+node_modules/
+dist/
+.env
+*.gguf
+*.safetensors
+*.bin
