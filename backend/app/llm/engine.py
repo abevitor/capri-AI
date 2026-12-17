@@ -1,6 +1,10 @@
-"""Gerenciamento da LLM: carrega o modelo uma única vez e informa seu estado."""
+"""Gerenciamento da LLM: carrega o modelo uma única vez, gera respostas e informa seu estado."""
 
+import re
+import threading
 import time
+from collections.abc import Sequence
+from typing import Literal
 
 import torch
 from pydantic import BaseModel
@@ -20,6 +24,9 @@ _DTYPES: dict[str, torch.dtype] = {
     "float16": torch.float16,
 }
 
+_THINK_OPEN: str = "<think>"
+_THINK_BLOCK = re.compile(r"<think>(.*?)</think>", re.DOTALL)
+
 
 class LLMStatus(BaseModel):
     """Estado atual da LLM, exposto pela API."""
@@ -32,6 +39,40 @@ class LLMStatus(BaseModel):
     vram_gib: float | None
 
 
+class ChatMessage(BaseModel):
+    """Uma mensagem da conversa (o system prompt é adicionado pelo engine)."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class GenerationResult(BaseModel):
+    """Resposta gerada, com o raciocínio separado e as métricas."""
+
+    answer: str
+    reasoning: str | None
+    truncated: bool
+    new_tokens: int
+    seconds: float
+    tokens_per_second: float
+
+
+def split_reasoning(text: str) -> tuple[str | None, str]:
+    """Separa o trecho <think>...</think> da resposta final."""
+    match = _THINK_BLOCK.search(text)
+    if match is not None:
+        reasoning = match.group(1).strip() or None
+        answer = (text[: match.start()] + text[match.end():]).strip()
+        return reasoning, answer
+
+    if _THINK_OPEN in text:
+        # O limite de tokens cortou a geração no meio do raciocínio.
+        reasoning = text.split(_THINK_OPEN, 1)[1].strip() or None
+        return reasoning, ""
+
+    return None, text.strip()
+
+
 class LLMEngine:
     """Dono único do modelo e do tokenizer durante a vida do servidor."""
 
@@ -40,6 +81,7 @@ class LLMEngine:
         self._tokenizer: PreTrainedTokenizerBase | None = None
         self._model: PreTrainedModel | None = None
         self._load_seconds: float | None = None
+        self._generation_lock = threading.Lock()
 
     @property
     def is_loaded(self) -> bool:
@@ -91,3 +133,67 @@ class LLMEngine:
             load_seconds=round(self._load_seconds, 1) if self._load_seconds else None,
             vram_gib=vram_gib,
         )
+
+    def generate(
+        self,
+        messages: Sequence[ChatMessage],
+        system_prompt: str,
+        enable_thinking: bool,
+    ) -> GenerationResult:
+        """Gera a próxima resposta da assistente para a conversa recebida."""
+        tokenizer, model = self._require_loaded()
+
+        chat = [{"role": "system", "content": system_prompt}]
+        chat.extend({"role": m.role, "content": m.content} for m in messages)
+
+        inputs = tokenizer.apply_chat_template(
+            chat,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
+            return_tensors="pt",
+            return_dict=True,
+        ).to(model.device)
+        prompt_length = inputs["input_ids"].shape[-1]
+
+        max_new_tokens = (
+            self._settings.llm_max_new_tokens_thinking
+            if enable_thinking
+            else self._settings.llm_max_new_tokens
+        )
+
+        with self._generation_lock:
+            start = time.perf_counter()
+            with torch.inference_mode():
+                output_ids = model.generate(
+                    **inputs,
+                    max_new_tokens=max_new_tokens,
+                    do_sample=True,
+                    temperature=self._settings.llm_temperature,
+                    top_p=self._settings.llm_top_p,
+                )
+            torch.cuda.synchronize()
+            seconds = time.perf_counter() - start
+
+        new_ids = output_ids[0, prompt_length:]
+        new_tokens = int(new_ids.shape[-1])
+        text = tokenizer.decode(
+            new_ids,
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )
+        reasoning, answer = split_reasoning(text)
+
+        return GenerationResult(
+            answer=answer,
+            reasoning=reasoning,
+            truncated=new_tokens >= max_new_tokens,
+            new_tokens=new_tokens,
+            seconds=round(seconds, 2),
+            tokens_per_second=round(new_tokens / seconds, 1) if seconds > 0 else 0.0,
+        )
+
+    def _require_loaded(self) -> tuple[PreTrainedTokenizerBase, PreTrainedModel]:
+        """Garante que o modelo está carregado antes de usar."""
+        if self._tokenizer is None or self._model is None:
+            raise RuntimeError("A LLM não está carregada.")
+        return self._tokenizer, self._model
