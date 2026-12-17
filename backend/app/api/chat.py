@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.dependencies import get_conversation_store, get_llm_engine
 from app.conversations.store import InMemoryConversationStore
 from app.llm.engine import ChatMessage, ContextOverflowError, GenerationResult, LLMEngine
-from app.llm.prompts import Language, build_system_prompt
+from app.llm.prompts import Language, build_system_prompt, with_language_reminder
 
 router = APIRouter(tags=["conversa"])
 
@@ -53,9 +53,15 @@ def chat(request: ChatRequest, engine: EngineDep, store: StoreDep) -> ChatRespon
     user_message = ChatMessage(role="user", content=request.message)
     system_prompt = build_system_prompt(request.language)
 
+    # O lembrete de idioma vai só no prompt enviado ao modelo; o histórico guarda o texto original.
+    prompt_message = ChatMessage(
+        role="user",
+        content=with_language_reminder(request.message, request.language),
+    )
+
     try:
         context = engine.fit_to_context(
-            [*history, user_message], system_prompt, request.enable_thinking
+            [*history, prompt_message], system_prompt, request.enable_thinking
         )
     except ContextOverflowError as error:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(error)) from error

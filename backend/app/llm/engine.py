@@ -38,6 +38,7 @@ class LLMStatus(BaseModel):
 
     loaded: bool
     name: str
+    revision: str
     device: str
     dtype: str
     load_seconds: float | None
@@ -94,7 +95,7 @@ class LLMEngine:
         return self._model is not None and self._tokenizer is not None
 
     def load(self) -> None:
-        """Carrega tokenizer e modelo na GPU. Não faz nada se já estiver carregado."""
+        """Carrega tokenizer e modelo na GPU, na versão fixada. Não faz nada se já estiver carregado."""
         if self.is_loaded:
             return
         if self._settings.llm_device.startswith("cuda") and not torch.cuda.is_available():
@@ -103,9 +104,13 @@ class LLMEngine:
             )
 
         start = time.perf_counter()
-        tokenizer = AutoTokenizer.from_pretrained(self._settings.llm_model_id)
+        tokenizer = AutoTokenizer.from_pretrained(
+            self._settings.llm_model_id,
+            revision=self._settings.llm_model_revision,
+        )
         model = AutoModelForCausalLM.from_pretrained(
             self._settings.llm_model_id,
+            revision=self._settings.llm_model_revision,
             dtype=_DTYPES[self._settings.llm_dtype],
             device_map=self._settings.llm_device,
             # Kernels do Hub dependem do Triton, que o PyTorch não distribui para Windows.
@@ -134,6 +139,7 @@ class LLMEngine:
         return LLMStatus(
             loaded=self.is_loaded,
             name=self._settings.llm_model_id,
+            revision=self._settings.llm_model_revision,
             device=self._settings.llm_device,
             dtype=self._settings.llm_dtype,
             load_seconds=round(self._load_seconds, 1) if self._load_seconds else None,
