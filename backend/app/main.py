@@ -11,13 +11,23 @@ from app.api.health import router as health_router
 from app.config import settings
 from app.conversations.store import InMemoryConversationStore
 from app.llm.engine import LLMEngine
+from app.security.policy import build_path_guard
 
 logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Carrega a LLM ao iniciar o servidor e a libera ao desligar."""
+    """Prepara a política de acesso, carrega a LLM ao iniciar e a libera ao desligar."""
+    # Antes do modelo: um erro de configuração aparece em 1 s, não depois de 20 s.
+    path_guard = build_path_guard(settings)
+    logger.info(
+        "Acesso a arquivos: %d raiz(es), %d área(s) protegida(s).",
+        len(path_guard.roots),
+        len(path_guard.protected_directories),
+    )
+    app.state.path_guard = path_guard
+
     engine = LLMEngine(settings)
     logger.info("Carregando a LLM %s ...", settings.llm_model_id)
     engine.load()
