@@ -5,7 +5,7 @@ from typing import Final
 
 from pydantic import JsonValue
 
-from app.tools.resgitry import Tool, ToolArgs, ToolKind
+from app.tools.registry import Tool, ToolArgs, ToolKind
 
 _WEEKDAYS_PT: Final[tuple[str, ...]] = (
     "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
