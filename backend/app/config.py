@@ -9,7 +9,7 @@ class Settings:
     """Valores de configuração da aplicação (somente leitura)."""
 
     app_name: str = "Capri"
-    app_version: str = "0.4.0"
+    app_version: str = "0.5.0"
 
     # LLM: carregamento
     llm_model_id: str = "HuggingFaceTB/SmolLM3-3B"
@@ -26,6 +26,12 @@ class Settings:
 
     # LLM: contexto total (prompt + resposta). 4096 tokens ≈ 288 MiB de cache na GPU.
     llm_max_context_tokens: int = 4096
+
+    # Acesso a arquivos.
+    # Vazio = todos os discos do computador. Para restringir, ex.: (r"D:\capri-teste",)
+    files_allowed_roots: tuple[str, ...] = ()
+    # Pastas bloqueadas além das áreas protegidas padrão (sistema, AppData etc.).
+    files_extra_blocked_directories: tuple[str, ...] = ()
 
 
 settings: Final[Settings] = Settings()
