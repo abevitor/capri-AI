@@ -12,13 +12,14 @@ from app.config import settings
 from app.conversations.store import InMemoryConversationStore
 from app.llm.engine import LLMEngine
 from app.security.policy import build_path_guard
+from app.tools.catalog import build_tool_registry
 
 logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Prepara a política de acesso, carrega a LLM ao iniciar e a libera ao desligar."""
+    """Prepara segurança e ferramentas, carrega a LLM ao iniciar e a libera ao desligar."""
     # Antes do modelo: um erro de configuração aparece em 1 s, não depois de 20 s.
     path_guard = build_path_guard(settings)
     logger.info(
@@ -27,6 +28,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         len(path_guard.protected_directories),
     )
     app.state.path_guard = path_guard
+
+    tools = build_tool_registry()
+    logger.info("Ferramentas registradas: %s.", ", ".join(tools.names))
+    app.state.tools = tools
 
     engine = LLMEngine(settings)
     logger.info("Carregando a LLM %s ...", settings.llm_model_id)
